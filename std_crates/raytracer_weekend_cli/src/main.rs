@@ -126,8 +126,8 @@ fn run_render(
 
 fn render_single_frame(
     world: &World,
-    image_width: u32,
-    image_height: u32,
+    image_width: usize,
+    image_height: usize,
     samples_per_pixel: u32,
     pixel_count: u64,
     out_dir: &Path,

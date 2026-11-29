@@ -25,41 +25,114 @@ use ray::Ray;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use vec3::Color;
+use eros::{bail, Result};
+use ndarray::ArrayViewMut2;
 
 const MAX_DEPTH: usize = 50;
+
+#[derive(new)]
+pub struct RenderPlanner {
+    image_width: usize,
+    image_height: usize,
+}
+
+impl RenderPlanner {
+    pub fn tiles(&self, chunk_width: usize, chunk_height: usize) -> impl IntoIterator<Item = Tile> {
+        let full_x_chunks = self.image_width / chunk_width;
+        let remaining_width = self.image_width % chunk_width;
+
+        let full_y_chunks = self.image_height / chunk_height;
+        let remaining_height = self.image_height % chunk_height;
+
+        let mut chunk_plans = Vec::new();
+
+        let mut insert_row = |y0, y1| {
+            for x_idx in 0..full_x_chunks {
+                let x0 = x_idx * chunk_width;
+                let x1 = x0 + chunk_width;
+
+                chunk_plans.push(Tile { x0, x1, y0, y1 });
+            }
+
+            if remaining_width != 0 {
+                let x0 = full_x_chunks * chunk_width;
+                let x1 = x0 + remaining_width;
+
+                chunk_plans.push(Tile { x0, x1, y0, y1 });
+            }
+        };
+
+        for y_idx in 0..full_y_chunks {
+            let y0 = y_idx * chunk_height;
+            let y1 = y0 + chunk_height;
+
+            insert_row(y0, y1);
+        }
+
+        if remaining_height != 0 {
+            let y0 = full_y_chunks * chunk_height;
+            let y1 = y0 + chunk_height;
+
+            insert_row(y0, y1);
+        }
+
+        chunk_plans
+    }
+}
+
+pub struct Tile {
+    pub x0: usize,
+    pub x1: usize,
+    pub y0: usize,
+    pub y1: usize,
+}
+
+impl Tile {
+    pub fn render<R: Rng + ?Sized + 'static>(&self, mut out_buf: ArrayViewMut2<Pixel>, raytracer: &Raytracer<R>, rng: &mut R) -> Result<()> {
+        let self_width = self.x1 - self.x0;
+        let self_height = self.y1 - self.y0;
+
+        let out_dimensions = out_buf.dim();
+        if out_dimensions.0 < self_width as usize {
+            bail!("Tile buffer not wide enough: Need {self_width}, got {}", out_dimensions.0);
+        }
+
+        if out_dimensions.1 < self_height as usize {
+            bail!("Tile buffer not tall enough: Need {self_height}, got {}", out_dimensions.1);
+        }
+
+        for y in self.y0..self.y1 {
+            for x in self.x0..self.x1 {
+                let pixel = raytracer.sample_pixel(y as u32, x as u32, rng);
+                out_buf[[y, x]] = pixel;
+            }
+        }
+
+        Ok(())
+    }
+}
 
 #[derive(new)]
 pub struct Raytracer<'a, R: Rng + ?Sized> {
     world: &'a [Box<dyn Hittable<R>>],
     cam: &'a Camera,
     background: Color,
-    image_width: u32,
-    image_height: u32,
+    image_width: usize,
+    image_height: usize,
     samples_per_pixel: u32,
 }
 
 impl<'a, R: Rng + ?Sized + 'static> Raytracer<'a, R> {
-    pub fn render(&'a self, rng: &'a mut R) -> impl Iterator<Item = Pixel> + 'a {
-        let pixel_range = self.pixel_range();
-        pixel_range
-            .into_iter()
-            .map(move |(j, i)| self.sample_pixel(j, i, rng))
+    pub fn planner(&self) -> RenderPlanner {
+        RenderPlanner::new(self.image_width, self.image_height)
     }
 
-    // #[cfg(feature = "std")]
-    // pub fn render_parallel<R: Rng + ?Sized>(&self, rng: R) -> impl ParallelIterator<Item = Pixel> + '_ {
+    // pub fn render(&'a self, rng: &'a mut R) -> impl Iterator<Item = Pixel> + 'a {
     //     let pixel_range = self.pixel_range();
-    //
-    //     let pixel_range: Vec<_> = pixel_range.collect();
-    //     pixel_range.into_par_iter().map(move |(j, i)| {
-    //         let mut rng = rand::rng();
-    //         self.sample_pixel(j, i, &mut rng)
-    //     })
+    //     pixel_range
+    //         .into_iter()
+    //         .map(move |(j, i)| self.sample_pixel(j, i, rng))
     // }
-
-    fn pixel_range(&self) -> impl Iterator<Item = (u32, u32)> {
-        iproduct!((0..self.image_height).rev(), 0..self.image_width)
-    }
 
     fn sample_pixel(&self, pixel_row: u32, pixel_column: u32, rng: &mut R) -> Pixel {
         let image_width = self.image_width;
